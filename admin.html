@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>PhilTopUp Admin</title>
+
+  <!-- Fonts & Icons -->
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap">
+  <link rel="stylesheet" href="https://cdn-uicons.flaticon.com/2.6.0/uicons-regular-rounded/css/uicons-regular-rounded.css">
+  <link rel="stylesheet" href="style.css">
+
+  <!-- Supabase SDK -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+</head>
+<body>
+  <div class="admin">
+    <!-- Admin Login Form -->
+    <form id="login" class="stack" style="max-width: 340px; margin: 10vh auto;">
+      <h2>Admin log in</h2>
+      <input id="le" type="email" required placeholder="Admin email">
+      <input id="lp" type="password" required placeholder="Password">
+      <button class="buy">Log in</button>
+      <button type="button" id="google">Continue with Google</button>
+    </form>
+
+    <!-- Admin Dashboard -->
+    <main hidden>
+      <header>
+        <b>PhilTopUp Admin</b>
+        <small></small>
+        <button id="out">Log out</button>
+      </header>
+
+      <div class="tabs"></div>
+      <div id="view"></div>
+    </main>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" role="status" hidden></div>
+
+  <!-- Config & Helpers (defines db, $, esc, peso, toast, auth) -->
+  <script src="config.js"></script>
+
+  <!-- Admin Logic -->
+  <script>
+    // --- Navigation & State ---
+    const TABS = ['Customers', 'Configuration', 'History', 'Statistics', 'Accounts', 'Settings'];
+    const ORDER_STATUSES = ['pending', 'paid', 'completed', 'cancelled'];
+    const ORDER_COLUMNS = ['Username', 'Robux', 'Price', 'Email', 'Payment'];
+
+    let activeTab = TABS[0];
+    let orders = [];
+    let packages = [];
+    let users = [];
+    let storeSettings = {};
+
+    // --- Formatting & HTML Helpers ---
+    function formatDateTime(value) {
+      return new Date(value).toLocaleString();
+    }
+
+    function renderTable(headers, rows) {
+      if (!rows.length) {
+        return '<p>Nothing here yet.</p>';
+      }
+
+      const headerCells = headers.map(h => `<th>${h}</th>`).join('');
+      const bodyRows = rows.map(row => {
+        const cells = row.map((cell, i) => `<td data-l="${headers[i]}">${cell}</td>`).join('');
+        return `<tr>${cells}</tr>`;
+      }).join('');
+
+      return `
+        <table>
+          <thead><tr>${headerCells}</tr></thead>
+          <tbody>${bodyRows}</tbody>
+        </table>
+      `;
+    }
+
+    function renderField(name, label, value, type = 'text') {
+      return `
+        <label>
+          ${label}
+          <input name="${name}" type="${type}" step="any" value="${esc(value)}">
+        </label>
+      `;
+    }
+
+    function formatOrderSummary(order) {
+      return [
+        `@${esc(order.username)}`,
+        `${order.robux}+${order.bonus}`,
+        peso(order.price),
+        esc(order.email || '-'),
+        esc(order.payment)
+      ];
+    }
+
+    // --- Tab Views ---
+    const views = {
+      Customers() {
+        const activeOrders = orders.filter(o => ['pending', 'paid'].includes(o.status));
+        const rows = activeOrders.map(order => {
+          const statusOptions = ORDER_STATUSES.map(status => {
+            const selected = status === order.status ? 'selected' : '';
+            return `<option ${selected}>${status}</option>`;
+          }).join('');
+
+          return [
+            ...formatOrderSummary(order),
+            `<select data-order="${order.id}">${statusOptions}</select>`
+          ];
+        });
+
+        return renderTable([...ORDER_COLUMNS, 'Status'], rows);
+      },
+
+      History() {
+        const rows = orders.map(order => [
+          formatDateTime(order.created_at),
+          ...formatOrderSummary(order),
+          order.status
+        ]);
+
+        return renderTable(['Time', ...ORDER_COLUMNS, 'Status'], rows);
+      },
+
+      Statistics() {
+        const completedOrders = orders.filter(o => o.status === 'completed');
+        const sumCompleted = key => completedOrders.reduce((total, o) => total + Number(o[key]), 0);
+
+        const ordersByDay = {};
+        orders.forEach(order => {
+          const day = new Date(order.created_at).toLocaleDateString();
+          ordersByDay[day] = (ordersByDay[day] || 0) + 1;
+        });
+
+        const statCards = [
+          ['Total orders', orders.length],
+          ['Pending', orders.filter(o => o.status === 'pending').length],
+          ['Completed', completedOrders.length],
+          ['Sales', peso(sumCompleted('price'))],
+          ['Robux delivered', sumCompleted('robux') + sumCompleted('bonus')],
+          ['Accounts', users.length]
+        ].map(([label, value]) => `<div class="box">${label}<b>${value}</b></div>`).join('');
+
+        const recentDays = Object.entries(ordersByDay).slice(0, 14);
+
+        return `
+          <div class="stats">${statCards}</div>
+          <h2>Orders per day</h2>
+          ${renderTable(['Date', 'Orders'], recentDays)}
+        `;
+      },
+
+      Accounts() {
+        const rows = users.map(user => [
+          esc(user.email),
+          esc(user.provider),
+          formatDateTime(user.created_at)
+        ]);
+
+        return renderTable(['Email', 'Sign-in', 'Joined'], rows);
+      },
+
+      Configuration() {
+        const packageForms = [...packages, {}].map(pkg => {
+          const isEditing = Boolean(pkg.id);
+          const isVisible = pkg.active === false ? '' : 'checked';
+
+          return `
+            <form class="box stats" data-pack="${pkg.id || ''}">
+              ${renderField('robux', 'Robux', pkg.robux, 'number')}
+              ${renderField('bonus', 'Bonus', pkg.bonus ?? 0, 'number')}
+              ${renderField('price', 'Price ₱', pkg.price ?? 0, 'number')}
+              ${renderField('promo_price', 'Promo price ₱', pkg.promo_price, 'number')}
+              ${renderField('promo_label', 'Promo label', pkg.promo_label)}
+              <label class="check">
+                <input type="checkbox" name="active" ${isVisible}>
+                Visible
+              </label>
+              <button class="buy">${isEditing ? 'Save' : 'Add package'}</button>
+            </form>
+          `;
+        }).join('<br>');
+
+        return `
+          <p>Add, edit or promote packages. Leave promo price empty for no promotion.</p>
+          ${packageForms}
+        `;
+      },
+
+      Settings() {
+        const isOpenChecked = storeSettings.is_open ? 'checked' : '';
+
+        return `
+          <form class="box stack" id="store">
+            ${renderField('store_name', 'Store name', storeSettings.store_name)}
+            ${renderField('contact_email', 'Contact email', storeSettings.contact_email)}
+            ${renderField('contact_phone', 'Phone', storeSettings.contact_phone)}
+            ${renderField('address', 'Address', storeSettings.address)}
+            ${renderField('custom_rate', 'Price per Robux for custom orders ₱', storeSettings.custom_rate, 'number')}
+            <label class="check">
+              <input type="checkbox" name="is_open" ${isOpenChecked}>
+              Store is open
+            </label>
+            <button class="buy">Save settings</button>
+          </form>
+        `;
+      }
+    };
+
+    // --- Rendering & Data Loading ---
+    function renderDashboard() {
+      $('.tabs').innerHTML = TABS.map(name => {
+        const activeClass = name === activeTab ? 'on' : '';
+        return `<button class="${activeClass}">${name}</button>`;
+      }).join('');
+
+      $('#view').innerHTML = views[activeTab]();
+    }
+
+    async function loadAdminData() {
+      const responses = await Promise.all([
+        db.from('orders').select().order('created_at', { ascending: false }).limit(1000),
+        db.from('packages').select().order('robux'),
+        db.from('profiles').select().order('created_at', { ascending: false }),
+        db.from('settings').select().single()
+      ]);
+
+      const failed = responses.find(res => res.error);
+      if (failed) {
+        return toast(failed.error.message);
+      }
+
+      [orders, packages, users, storeSettings] = responses.map(res => res.data);
+      renderDashboard();
+    }
+
+    function handleSaveResult({ error }) {
+      toast(error ? error.message : 'Saved');
+      loadAdminData();
+    }
+
+    // --- Event Listeners ---
+    $('.tabs').onclick = event => {
+      if (event.target.tagName !== 'BUTTON') return;
+      activeTab = event.target.textContent;
+      renderDashboard();
+      loadAdminData();
+    };
+
+    $('#view').onchange = async event => {
+      const orderId = event.target.dataset.order;
+      if (!orderId) return;
+
+      const result = await db
+        .from('orders')
+        .update({ status: event.target.value })
+        .eq('id', orderId);
+
+      handleSaveResult(result);
+    };
+
+    $('#view').onsubmit = async event => {
+      event.preventDefault();
+      const form = event.target;
+      const values = Object.fromEntries(new FormData(form));
+
+      if (form.id === 'store') {
+        const result = await db
+          .from('settings')
+          .update({ ...values, is_open: 'is_open' in values })
+          .eq('id', 1);
+
+        return handleSaveResult(result);
+      }
+
+      const packageRow = {
+        robux: Number(values.robux),
+        bonus: Number(values.bonus),
+        price: Number(values.price),
+        promo_price: values.promo_price === '' ? null : Number(values.promo_price),
+        promo_label: values.promo_label,
+        active: 'active' in values
+      };
+
+      const packageId = form.dataset.pack;
+      const result = packageId
+        ? await db.from('packages').update(packageRow).eq('id', packageId)
+        : await db.from('packages').insert(packageRow);
+
+      handleSaveResult(result);
+    };
+
+    $('#login').onsubmit = event => {
+      event.preventDefault();
+      auth('in', $('#le').value, $('#lp').value);
+    };
+
+    $('#google').onclick = () => auth('google');
+
+    $('#out').onclick = async () => {
+      await db.auth.signOut();
+      location.reload();
+    };
+
+    // --- Auth Guard & Startup ---
+    async function initAdmin() {
+      if (!db) {
+        return toast('Add your Supabase keys in config.js first.');
+      }
+
+      const { data } = await db.auth.getSession();
+      if (!data.session) return;
+
+      const { data: isAdmin } = await db.rpc('is_admin');
+      if (!isAdmin) {
+        await db.auth.signOut();
+        return toast('This account is not an admin.');
+      }
+
+      $('#login').hidden = true;
+      $('main').hidden = false;
+      $('header small').textContent = data.session.user.email;
+
+      loadAdminData();
+    }
+
+    initAdmin();
+  </script>
+</body>
+</html>
