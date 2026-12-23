@@ -3,8 +3,8 @@
 // Supabase > Project Settings > API Keys
 // ============================================================================
 
-const SUPABASE_URL = ''; // e.g. https://xxxx.supabase.co
-const SUPABASE_KEY = ''; // Public anon / publishable key ONLY (never service_role)
+const SUPABASE_URL = 'https://juextouyktppeccbfkhs.supabase.co'; // e.g. https://xxxx.supabase.co
+const SUPABASE_KEY = 'sb_publishable_KbvuTKk7TU3FhzCBEvAqTw_HFQP70fX'; // Public anon / publishable key ONLY (never service_role)
 
 // Initialize Supabase client only when both keys are provided
 const db = SUPABASE_URL && SUPABASE_KEY
